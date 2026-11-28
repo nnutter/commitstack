@@ -19,6 +19,12 @@ jobs:
           persist-credentials: false
       - name: Install mise
         uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      - name: Check the commit messages
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: mise exec -- timber check "$BASE_SHA..$HEAD_SHA"
       - name: Run checks
         run: mise run check
       - name: Run tests
