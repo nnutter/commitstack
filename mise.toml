@@ -1,7 +1,7 @@
 [tools]
 # hk is the only pinned tool. Its version must equal the version in hk.pkl, in
 # both the hk import and the hk-config import.
-hk = "2.14.0"
+hk = "2.15.0"
 jactionlint = "latest"
 go = "latest"
 betterleaks = "latest"
@@ -20,6 +20,7 @@ yamlfmt = "latest"
 "go:github.com/kojah/gohawk" = "latest"
 "go:golang.org/x/tools/cmd/goimports" = "latest"
 "go:golang.org/x/vuln/cmd/govulncheck" = "latest"
+"github:nnutter/fracture" = "latest"
 
 [tasks.upgrade]
 description = "Upgrade and commit mise tools and shared hk config"
