@@ -12,10 +12,10 @@ tombi = "latest"
 shellcheck = "latest"
 shfmt = "latest"
 yamlfmt = "latest"
-"packslip:nnutter/constable" = { version = "latest", minimum_release_age = "0" }
-"packslip:nnutter/mdlint" = { version = "latest", minimum_release_age = "0" }
-"packslip:nnutter/timber" = { version = "latest", minimum_release_age = "0" }
+"github:nnutter/constable" = { version = "latest", minimum_release_age = "0" }
 "github:nnutter/fracture" = { version = "latest", minimum_release_age = "0" }
+"github:nnutter/mdlint" = { version = "latest", minimum_release_age = "0" }
+"github:nnutter/timber" = { version = "latest", minimum_release_age = "0" }
 "github:securego/gosec" = "latest"
 # The published binary cannot read export data from this Go toolchain.
 "go:github.com/kojah/gohawk" = "latest"
