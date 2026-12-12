@@ -5,7 +5,9 @@
 // feature history between the merge base and HEAD, groups feedback commits
 // onto their target, and fingerprints both the patch and the effective
 // commit message so rewrites that keep content can be matched across
-// revisions.
+// revisions. A feedback commit names its target the way git rebase
+// --autosquash does: by exact subject, abbreviated commit hash, or subject
+// prefix, against the nearest earlier commit.
 //
 // The package has no dependency on tuicr or any review UI. Callers that
 // need review-state tracking (attempts, approvals, saved sessions) live

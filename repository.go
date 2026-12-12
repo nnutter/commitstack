@@ -408,7 +408,7 @@ func stacks(repo, base string, history []historyCommit) ([]Stack, error) {
 	}
 	parent := base
 	ids := map[string]bool{}
-	targets := map[string][]int{}
+	seen := seenCommits{subjects: map[string]int{}}
 	for _, commit := range history {
 		if commit.parent != parent {
 			return nil, fmt.Errorf("review requires linear feature history; resolve merges first")
@@ -418,7 +418,7 @@ func stacks(repo, base string, history []historyCommit) ([]Stack, error) {
 			return nil, fmt.Errorf("commit %s has an empty subject", sha)
 		}
 		if match := feedbackSubject.FindStringSubmatch(subject); match != nil {
-			if !tryAppendFeedback(stacks, targets, sha, match[2]) {
+			if !tryAppendFeedback(stacks, &seen, sha, match[2]) {
 				id, err := changeID(sha, commit.changeID, ids)
 				if err != nil {
 					return nil, err
@@ -432,7 +432,7 @@ func stacks(repo, base string, history []historyCommit) ([]Stack, error) {
 			}
 			stacks = append(stacks, Stack{Repo: repo, Commits: []string{sha}, Base: parent, Tip: sha, Subject: subject, Key: sha, ChangeID: id})
 		}
-		targets[subject] = append(targets[subject], len(stacks)-1)
+		seen.add(sha, subject, len(stacks)-1)
 		parent = sha
 	}
 	if err := fingerprintMessages(stacks, history); err != nil {
@@ -471,12 +471,120 @@ func changeID(sha, id string, ids map[string]bool) (string, error) {
 	return id, nil
 }
 
-func tryAppendFeedback(stacks []Stack, targets map[string][]int, sha, specifier string) bool {
-	target, ok := feedbackTarget(targets, specifier)
+// feedbackMatch is a commit that a feedback specifier resolved to and the
+// stack that holds it.
+type feedbackMatch struct {
+	commit string
+	stack  int
+}
+
+// seenCommit is one commit already walked in the feature history.
+type seenCommit struct {
+	sha     string
+	subject string
+	stack   int
+}
+
+// seenCommits indexes the commits already walked, oldest first. Feedback
+// targets follow git rebase --autosquash: exact subject, then commit hash,
+// then subject prefix, and only against commits older than the feedback
+// commit.
+type seenCommits struct {
+	entries  []seenCommit
+	subjects map[string]int
+}
+
+func (s *seenCommits) add(sha, subject string, stack int) {
+	if _, ok := s.subjects[subject]; !ok {
+		s.subjects[subject] = len(s.entries)
+	}
+	s.entries = append(s.entries, seenCommit{sha: sha, subject: subject, stack: stack})
+}
+
+func (s *seenCommits) at(i int) feedbackMatch {
+	return feedbackMatch{commit: s.entries[i].sha, stack: s.entries[i].stack}
+}
+
+// hash matches an abbreviated commit hash. An abbreviation must be unique
+// within the feature range; git requires it to be unique in the repository.
+func (s *seenCommits) hash(candidate string) (int, bool) {
+	abbreviation := strings.ToLower(candidate)
+	if !isHash(abbreviation) {
+		return 0, false
+	}
+	found := -1
+	for i, entry := range s.entries {
+		if !strings.HasPrefix(entry.sha, abbreviation) {
+			continue
+		}
+		if found >= 0 {
+			return 0, false
+		}
+		found = i
+	}
+	if found < 0 {
+		return 0, false
+	}
+	return found, true
+}
+
+func (s *seenCommits) prefix(candidate string) (int, bool) {
+	for i, entry := range s.entries {
+		if strings.HasPrefix(entry.subject, candidate) {
+			return i, true
+		}
+	}
+	return 0, false
+}
+
+// resolve finds the commit that a feedback specifier names. Matching mirrors
+// git: all exact subjects are tried before any hash, all hashes before any
+// subject prefix, and within a pass the nearest marker wins.
+func (s *seenCommits) resolve(specifier string) (feedbackMatch, bool) {
+	subjects := feedbackTargets(specifier)
+	for _, subject := range subjects {
+		if i, ok := s.subjects[subject]; ok {
+			return s.at(i), true
+		}
+	}
+	for _, subject := range subjects {
+		if i, ok := s.hash(subject); ok {
+			return s.at(i), true
+		}
+	}
+	for _, subject := range subjects {
+		if i, ok := s.prefix(subject); ok {
+			return s.at(i), true
+		}
+	}
+	return feedbackMatch{}, false
+}
+
+const hexDigits = "0123456789abcdef"
+
+// isHash reports whether candidate can name a commit by hash. git accepts
+// abbreviations of at least four characters.
+func isHash(candidate string) bool {
+	if len(candidate) < 4 {
+		return false
+	}
+	if len(candidate) > 64 {
+		return false
+	}
+	for i := range len(candidate) {
+		if strings.IndexByte(hexDigits, candidate[i]) < 0 {
+			return false
+		}
+	}
+	return true
+}
+
+func tryAppendFeedback(stacks []Stack, seen *seenCommits, sha, specifier string) bool {
+	target, ok := seen.resolve(specifier)
 	if !ok {
 		return false
 	}
-	if target != len(stacks)-1 {
+	if target.stack != len(stacks)-1 {
 		return false
 	}
 	last := &stacks[len(stacks)-1]
@@ -486,24 +594,10 @@ func tryAppendFeedback(stacks []Stack, targets map[string][]int, sha, specifier 
 	return true
 }
 
-// feedbackTarget resolves the stack that a feedback specifier names. Repeated
-// feedback markers are stripped because git rebase --autosquash searches the
-// same way: "fixup! fixup! One" names an earlier "fixup! One" commit when one
-// exists and the original "One" otherwise.
-func feedbackTarget(targets map[string][]int, specifier string) (int, bool) {
-	for _, subject := range feedbackTargets(specifier) {
-		switch matches := targets[subject]; len(matches) {
-		case 0:
-			continue
-		case 1:
-			return matches[0], true
-		default:
-			return 0, false
-		}
-	}
-	return 0, false
-}
-
+// feedbackTargets returns the subjects a feedback specifier can name, nearest
+// first. Repeated feedback markers are stripped because git rebase
+// --autosquash searches the same way: "fixup! fixup! One" names an earlier
+// "fixup! One" commit when one exists and the original "One" otherwise.
 func feedbackTargets(specifier string) []string {
 	subjects := []string{specifier}
 	for {

@@ -53,6 +53,19 @@ func testRepo(t *testing.T, initArgs ...string) Repository {
 	return Repository{Dir: dir, Environment: append(gittest.WithEnviron(), "HOME="+dir, "XDG_DATA_HOME=")}
 }
 
+func emptyCommit(t *testing.T, r Repository, subject string) string {
+	t.Helper()
+	gitTest(t, r.Dir, "commit", "--allow-empty", "-m", subject)
+	return gitTest(t, r.Dir, "rev-parse", "HEAD")
+}
+
+func requireSnapshotCommits(t *testing.T, r Repository, want ...[]string) {
+	t.Helper()
+	view, err := r.Snapshot(t.Context())
+	require.NoError(t, err)
+	requireStackCommits(t, want, view.Stacks)
+}
+
 func TestBranchViewAcceptsNonlinearHistory(t *testing.T) {
 	t.Parallel()
 	r := testRepo(t)
@@ -122,6 +135,64 @@ func TestSnapshotAttachesNestedFixupToNearestTarget(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, view.Stacks, 1)
 	require.Equal(t, []string{first, tip}, view.Stacks[0].Commits)
+}
+
+func TestSnapshotResolvesAutosquashTargets(t *testing.T) {
+	t.Parallel()
+	t.Run("hash abbreviation", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Feature")
+		fixup := emptyCommit(t, r, "fixup! "+first[:7])
+		requireSnapshotCommits(t, r, []string{first, fixup})
+	})
+	t.Run("short hash", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Feature")
+		fixup := emptyCommit(t, r, "fixup! "+first[:3])
+		requireSnapshotCommits(t, r, []string{first}, []string{fixup})
+	})
+	t.Run("title prefix", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Add feature")
+		fixup := emptyCommit(t, r, "fixup! Add")
+		requireSnapshotCommits(t, r, []string{first, fixup})
+	})
+	t.Run("exact subject before prefix", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Add one")
+		exact := emptyCommit(t, r, "Add")
+		fixup := emptyCommit(t, r, "fixup! Add")
+		requireSnapshotCommits(t, r, []string{first}, []string{exact, fixup})
+	})
+	t.Run("oldest prefix", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Add one")
+		second := emptyCommit(t, r, "Add two")
+		fixup := emptyCommit(t, r, "fixup! Add")
+		requireSnapshotCommits(t, r, []string{first}, []string{second}, []string{fixup})
+	})
+	t.Run("oldest duplicate subject", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "One")
+		second := emptyCommit(t, r, "Two")
+		third := emptyCommit(t, r, "One")
+		fixup := emptyCommit(t, r, "fixup! One")
+		requireSnapshotCommits(t, r, []string{first}, []string{second}, []string{third}, []string{fixup})
+	})
+	t.Run("hash of earlier stack", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "One")
+		second := emptyCommit(t, r, "Two")
+		fixup := emptyCommit(t, r, "fixup! "+first[:7])
+		requireSnapshotCommits(t, r, []string{first}, []string{second}, []string{fixup})
+	})
 }
 
 func TestSnapshotTreatsOrphanFeedbackAsNormalCommit(t *testing.T) {
