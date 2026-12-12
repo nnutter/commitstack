@@ -53,6 +53,24 @@ func testRepo(t *testing.T, initArgs ...string) Repository {
 	return Repository{Dir: dir, Environment: append(gittest.WithEnviron(), "HOME="+dir, "XDG_DATA_HOME=")}
 }
 
+func emptyCommit(t *testing.T, r Repository, subject string) string {
+	t.Helper()
+	gitTest(t, r.Dir, "commit", "--allow-empty", "-m", subject)
+	return gitTest(t, r.Dir, "rev-parse", "HEAD")
+}
+
+func requireSnapshotCommits(t *testing.T, r Repository, want ...[]string) {
+	t.Helper()
+	requireStackCommits(t, want, snapshot(t, r).Stacks)
+}
+
+func snapshot(t *testing.T, r Repository) Snapshot {
+	t.Helper()
+	view, err := r.Snapshot(t.Context())
+	require.NoError(t, err)
+	return view
+}
+
 func TestBranchViewAcceptsNonlinearHistory(t *testing.T) {
 	t.Parallel()
 	r := testRepo(t)
@@ -111,6 +129,158 @@ func TestSnapshotGroupsNativeFixupsTargetingStackTip(t *testing.T) {
 	require.Equal(t, commits[0]+"-"+commits[len(commits)-1], view.Stacks[0].Key)
 }
 
+func TestSnapshotAttachesNestedFixupToNearestTarget(t *testing.T) {
+	t.Parallel()
+	r := testRepo(t)
+	gitTest(t, r.Dir, "commit", "--allow-empty", "-m", "Feature")
+	first := gitTest(t, r.Dir, "rev-parse", "HEAD")
+	gitTest(t, r.Dir, "commit", "--allow-empty", "-m", "fixup! fixup! Feature")
+	tip := gitTest(t, r.Dir, "rev-parse", "HEAD")
+	view, err := r.Snapshot(t.Context())
+	require.NoError(t, err)
+	require.Len(t, view.Stacks, 1)
+	require.Equal(t, []string{first, tip}, view.Stacks[0].Commits)
+}
+
+func TestSnapshotResolvesAutosquashTargets(t *testing.T) {
+	t.Parallel()
+	t.Run("hash abbreviation", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Feature")
+		fixup := emptyCommit(t, r, "fixup! "+first[:7])
+		requireSnapshotCommits(t, r, []string{first, fixup})
+	})
+	t.Run("short hash", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Feature")
+		fixup := emptyCommit(t, r, "fixup! "+first[:3])
+		requireSnapshotCommits(t, r, []string{first}, []string{fixup})
+	})
+	t.Run("title prefix", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Add feature")
+		fixup := emptyCommit(t, r, "fixup! Add")
+		requireSnapshotCommits(t, r, []string{first, fixup})
+	})
+	t.Run("exact subject before prefix", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Add one")
+		exact := emptyCommit(t, r, "Add")
+		fixup := emptyCommit(t, r, "fixup! Add")
+		requireSnapshotCommits(t, r, []string{first}, []string{exact, fixup})
+	})
+	t.Run("oldest prefix", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "Add one")
+		second := emptyCommit(t, r, "Add two")
+		fixup := emptyCommit(t, r, "fixup! Add")
+		requireSnapshotCommits(t, r, []string{first}, []string{second}, []string{fixup})
+	})
+	t.Run("oldest duplicate subject", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "One")
+		second := emptyCommit(t, r, "Two")
+		third := emptyCommit(t, r, "One")
+		fixup := emptyCommit(t, r, "fixup! One")
+		requireSnapshotCommits(t, r, []string{first}, []string{second}, []string{third}, []string{fixup})
+	})
+	t.Run("hash of earlier stack", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		first := emptyCommit(t, r, "One")
+		second := emptyCommit(t, r, "Two")
+		fixup := emptyCommit(t, r, "fixup! "+first[:7])
+		requireSnapshotCommits(t, r, []string{first}, []string{second}, []string{fixup})
+	})
+}
+
+func TestSnapshotReportsUnattachedFeedback(t *testing.T) {
+	t.Parallel()
+	t.Run("missing target", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		emptyCommit(t, r, "Feature")
+		tip := emptyCommit(t, r, "fixup! Nope")
+		require.Equal(t, []Orphan{{
+			Commit: tip, Subject: "fixup! Nope", Specifier: "Nope", Reason: OrphanTargetMissing,
+		}}, snapshot(t, r).Orphans)
+	})
+	t.Run("forward reference", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		tip := emptyCommit(t, r, "fixup! Later")
+		emptyCommit(t, r, "Later")
+		require.Equal(t, []Orphan{{
+			Commit: tip, Subject: "fixup! Later", Specifier: "Later", Reason: OrphanTargetMissing,
+		}}, snapshot(t, r).Orphans)
+	})
+	t.Run("out of order", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		target := emptyCommit(t, r, "Feature")
+		emptyCommit(t, r, "Other")
+		tip := emptyCommit(t, r, "fixup! Feature")
+		require.Equal(t, []Orphan{{
+			Commit: tip, Subject: "fixup! Feature", Specifier: "Feature", Target: target, Reason: OrphanTargetOutOfOrder,
+		}}, snapshot(t, r).Orphans)
+	})
+	t.Run("oldest duplicate subject", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		target := emptyCommit(t, r, "One")
+		emptyCommit(t, r, "Two")
+		emptyCommit(t, r, "One")
+		tip := emptyCommit(t, r, "fixup! One")
+		require.Equal(t, []Orphan{{
+			Commit: tip, Subject: "fixup! One", Specifier: "One", Target: target, Reason: OrphanTargetOutOfOrder,
+		}}, snapshot(t, r).Orphans)
+	})
+	t.Run("oldest title prefix", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		target := emptyCommit(t, r, "Add one")
+		emptyCommit(t, r, "Add two")
+		tip := emptyCommit(t, r, "fixup! Add")
+		require.Equal(t, []Orphan{{
+			Commit: tip, Subject: "fixup! Add", Specifier: "Add", Target: target, Reason: OrphanTargetOutOfOrder,
+		}}, snapshot(t, r).Orphans)
+	})
+	t.Run("stripped exact subject before prefix", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		target := emptyCommit(t, r, "One")
+		unrelated := emptyCommit(t, r, "fixup! One extra")
+		tip := emptyCommit(t, r, "fixup! fixup! One")
+		require.Equal(t, []Orphan{
+			{Commit: unrelated, Subject: "fixup! One extra", Specifier: "One extra", Reason: OrphanTargetMissing},
+			{Commit: tip, Subject: "fixup! fixup! One", Specifier: "fixup! One", Target: target, Reason: OrphanTargetOutOfOrder},
+		}, snapshot(t, r).Orphans)
+	})
+	t.Run("hash of earlier stack", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		target := emptyCommit(t, r, "One")
+		emptyCommit(t, r, "Two")
+		tip := emptyCommit(t, r, "fixup! "+target[:7])
+		require.Equal(t, []Orphan{{
+			Commit: tip, Subject: "fixup! " + target[:7], Specifier: target[:7], Target: target, Reason: OrphanTargetOutOfOrder,
+		}}, snapshot(t, r).Orphans)
+	})
+	t.Run("attached feedback", func(t *testing.T) {
+		t.Parallel()
+		r := testRepo(t)
+		emptyCommit(t, r, "Feature")
+		emptyCommit(t, r, "fixup! Feature")
+		require.Empty(t, snapshot(t, r).Orphans)
+	})
+}
+
 func TestSnapshotTreatsOrphanFeedbackAsNormalCommit(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -123,7 +293,7 @@ func TestSnapshotTreatsOrphanFeedbackAsNormalCommit(t *testing.T) {
 		{"non-adjacent amend", []string{"One", "Two", "amend! One"}, []string{"One", "Two", "amend! One"}, 1},
 		{"non-adjacent reword", []string{"One", "Two", "reword! One"}, []string{"One", "Two", "reword! One"}, 1},
 		{"ambiguous subject", []string{"One", "One", "fixup! One"}, []string{"One", "One", "fixup! One"}, 1},
-		{"missing target", []string{"One", "fixup! fixup! One"}, []string{"One", "fixup! fixup! One"}, 1},
+		{"missing target", []string{"One", "fixup! fixup! Nope"}, []string{"One", "fixup! fixup! Nope"}, 1},
 		{"forward reference", []string{"One", "fixup! Two", "Three"}, []string{"One", "fixup! Two", "Three"}, 1},
 		{"non-adjacent nested fixup", []string{"One", "fixup! One", "Two", "fixup! fixup! One"}, []string{"One", "Two", "fixup! fixup! One"}, 2},
 	}
