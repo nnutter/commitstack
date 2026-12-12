@@ -472,11 +472,11 @@ func changeID(sha, id string, ids map[string]bool) (string, error) {
 }
 
 func tryAppendFeedback(stacks []Stack, targets map[string][]int, sha, specifier string) bool {
-	matches := targets[specifier]
-	if len(matches) != 1 {
+	target, ok := feedbackTarget(targets, specifier)
+	if !ok {
 		return false
 	}
-	if matches[0] != len(stacks)-1 {
+	if target != len(stacks)-1 {
 		return false
 	}
 	last := &stacks[len(stacks)-1]
@@ -484,4 +484,34 @@ func tryAppendFeedback(stacks []Stack, targets map[string][]int, sha, specifier 
 	last.Tip = sha
 	last.Key = last.Commits[0] + stackKeySeparator + sha
 	return true
+}
+
+// feedbackTarget resolves the stack that a feedback specifier names. Repeated
+// feedback markers are stripped because git rebase --autosquash searches the
+// same way: "fixup! fixup! One" names an earlier "fixup! One" commit when one
+// exists and the original "One" otherwise.
+func feedbackTarget(targets map[string][]int, specifier string) (int, bool) {
+	for _, subject := range feedbackTargets(specifier) {
+		switch matches := targets[subject]; len(matches) {
+		case 0:
+			continue
+		case 1:
+			return matches[0], true
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
+}
+
+func feedbackTargets(specifier string) []string {
+	subjects := []string{specifier}
+	for {
+		match := feedbackSubject.FindStringSubmatch(specifier)
+		if match == nil {
+			return subjects
+		}
+		specifier = match[2]
+		subjects = append(subjects, specifier)
+	}
 }

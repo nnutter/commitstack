@@ -111,6 +111,19 @@ func TestSnapshotGroupsNativeFixupsTargetingStackTip(t *testing.T) {
 	require.Equal(t, commits[0]+"-"+commits[len(commits)-1], view.Stacks[0].Key)
 }
 
+func TestSnapshotAttachesNestedFixupToNearestTarget(t *testing.T) {
+	t.Parallel()
+	r := testRepo(t)
+	gitTest(t, r.Dir, "commit", "--allow-empty", "-m", "Feature")
+	first := gitTest(t, r.Dir, "rev-parse", "HEAD")
+	gitTest(t, r.Dir, "commit", "--allow-empty", "-m", "fixup! fixup! Feature")
+	tip := gitTest(t, r.Dir, "rev-parse", "HEAD")
+	view, err := r.Snapshot(t.Context())
+	require.NoError(t, err)
+	require.Len(t, view.Stacks, 1)
+	require.Equal(t, []string{first, tip}, view.Stacks[0].Commits)
+}
+
 func TestSnapshotTreatsOrphanFeedbackAsNormalCommit(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -123,7 +136,7 @@ func TestSnapshotTreatsOrphanFeedbackAsNormalCommit(t *testing.T) {
 		{"non-adjacent amend", []string{"One", "Two", "amend! One"}, []string{"One", "Two", "amend! One"}, 1},
 		{"non-adjacent reword", []string{"One", "Two", "reword! One"}, []string{"One", "Two", "reword! One"}, 1},
 		{"ambiguous subject", []string{"One", "One", "fixup! One"}, []string{"One", "One", "fixup! One"}, 1},
-		{"missing target", []string{"One", "fixup! fixup! One"}, []string{"One", "fixup! fixup! One"}, 1},
+		{"missing target", []string{"One", "fixup! fixup! Nope"}, []string{"One", "fixup! fixup! Nope"}, 1},
 		{"forward reference", []string{"One", "fixup! Two", "Three"}, []string{"One", "fixup! Two", "Three"}, 1},
 		{"non-adjacent nested fixup", []string{"One", "fixup! One", "Two", "fixup! fixup! One"}, []string{"One", "Two", "fixup! fixup! One"}, 2},
 	}
