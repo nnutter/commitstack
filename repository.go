@@ -471,8 +471,8 @@ func changeID(sha, id string, ids map[string]bool) (string, error) {
 	return id, nil
 }
 
-func tryAppendFeedback(stacks []Stack, targets map[string][]int, sha, subject string) bool {
-	matches := targets[subject]
+func tryAppendFeedback(stacks []Stack, targets map[string][]int, sha, specifier string) bool {
+	matches := targets[specifier]
 	if len(matches) != 1 {
 		return false
 	}
