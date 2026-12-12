@@ -328,25 +328,35 @@ func (r Repository) patchHash(ctx context.Context, base, tip string) (string, er
 	return "v2:" + fields[0], nil
 }
 
+// resolveUpstreamRange selects the default review range: the merge base of
+// HEAD and the branch's upstream through HEAD.
+func (r Repository) resolveUpstreamRange(ctx context.Context, view *Snapshot) error {
+	head, err := r.Resolve(ctx, "HEAD")
+	if err != nil {
+		return err
+	}
+	view.Head = head
+	targetSHA, err := r.Resolve(ctx, view.Target)
+	if err != nil {
+		return err
+	}
+	view.Base, err = r.git(ctx, "merge-base", "--all", view.Head, targetSHA)
+	if err != nil {
+		return err
+	}
+	if strings.Contains(view.Base, "\n") {
+		return fmt.Errorf("review requires one merge-base with upstream")
+	}
+	return nil
+}
+
 func (r Repository) stackView(ctx context.Context) (Snapshot, string, error) {
 	view, repo, err := r.BranchView(ctx)
 	if err != nil {
 		return view, repo, err
 	}
-	view.Head, err = r.Resolve(ctx, "HEAD")
-	if err != nil {
+	if err := r.resolveUpstreamRange(ctx, &view); err != nil {
 		return view, repo, err
-	}
-	targetSHA, err := r.Resolve(ctx, view.Target)
-	if err != nil {
-		return view, repo, err
-	}
-	view.Base, err = r.git(ctx, "merge-base", "--all", view.Head, targetSHA)
-	if err != nil {
-		return view, repo, err
-	}
-	if strings.Contains(view.Base, "\n") {
-		return view, repo, fmt.Errorf("review requires one merge-base with upstream")
 	}
 	history, err := readHistory(ctx, r, repo, view.Base, view.Head)
 	if err != nil {
