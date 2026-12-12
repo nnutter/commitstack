@@ -90,15 +90,38 @@ func validateCommits(commits []string) error {
 	return nil
 }
 
+// Orphan is a feedback commit that cannot attach to its target stack. Stack
+// detection keeps it as a stack of its own because every stack must stay
+// contiguous in the feature history.
+type Orphan struct {
+	Commit    string       `json:"commit"`
+	Subject   string       `json:"subject"`
+	Specifier string       `json:"specifier"`
+	Target    string       `json:"target,omitempty"`
+	Reason    OrphanReason `json:"reason"`
+}
+
+// OrphanReason explains why a feedback commit could not attach.
+type OrphanReason string
+
+const (
+	// OrphanTargetMissing means no earlier commit matches the specifier.
+	OrphanTargetMissing OrphanReason = "missing target"
+	// OrphanTargetOutOfOrder means the target is not the newest stack, so
+	// attaching the commit would break stack contiguity.
+	OrphanTargetOutOfOrder OrphanReason = "out of order"
+)
+
 // Snapshot is an immutable view of a feature branch's stack range.
 type Snapshot struct {
-	Branch string  `json:"branch"`
-	Target string  `json:"target"`
-	Base   string  `json:"base"`
-	Head   string  `json:"head"`
-	Stacks []Stack `json:"stacks"`
-	Repo   string  `json:"repo"`
-	Path   string  `json:"statePath,omitempty"`
+	Branch  string   `json:"branch"`
+	Target  string   `json:"target"`
+	Base    string   `json:"base"`
+	Head    string   `json:"head"`
+	Stacks  []Stack  `json:"stacks"`
+	Orphans []Orphan `json:"orphans,omitempty"`
+	Repo    string   `json:"repo"`
+	Path    string   `json:"statePath,omitempty"`
 }
 
 const stackKeySeparator = "-"

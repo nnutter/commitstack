@@ -352,7 +352,7 @@ func (r Repository) stackView(ctx context.Context) (Snapshot, string, error) {
 	if err != nil {
 		return view, repo, err
 	}
-	view.Stacks, err = stacks(repo, view.Base, history)
+	view.Stacks, view.Orphans, err = stacks(repo, view.Base, history)
 	if err != nil {
 		return view, repo, err
 	}
@@ -401,34 +401,40 @@ var DiffOptions = []string{
 	"--no-indent-heuristic", "--submodule=short", "-O/dev/null",
 }
 
-func stacks(repo, base string, history []historyCommit) ([]Stack, error) {
+func stacks(repo, base string, history []historyCommit) ([]Stack, []Orphan, error) {
 	stacks := []Stack{}
+	orphans := []Orphan{}
 	if len(history) == 0 {
-		return stacks, nil
+		return stacks, orphans, nil
 	}
 	parent := base
 	ids := map[string]bool{}
 	seen := seenCommits{subjects: map[string]int{}}
 	for _, commit := range history {
 		if commit.parent != parent {
-			return nil, fmt.Errorf("review requires linear feature history; resolve merges first")
+			return nil, nil, fmt.Errorf("review requires linear feature history; resolve merges first")
 		}
 		sha, subject := commit.sha, commit.subject
 		if subject == "" {
-			return nil, fmt.Errorf("commit %s has an empty subject", sha)
+			return nil, nil, fmt.Errorf("commit %s has an empty subject", sha)
 		}
+		attached := false
 		if match := feedbackSubject.FindStringSubmatch(subject); match != nil {
-			if !tryAppendFeedback(stacks, &seen, sha, match[2]) {
-				id, err := changeID(sha, commit.changeID, ids)
-				if err != nil {
-					return nil, err
-				}
-				stacks = append(stacks, Stack{Repo: repo, Commits: []string{sha}, Base: parent, Tip: sha, Subject: subject, Key: sha, ChangeID: id})
+			target, reason, attach := classifyFeedback(&seen, len(stacks)-1, match[2])
+			if attach {
+				last := &stacks[len(stacks)-1]
+				last.Commits = append(last.Commits, sha)
+				last.Tip = sha
+				last.Key = last.Commits[0] + stackKeySeparator + sha
+				attached = true
+			} else {
+				orphans = append(orphans, Orphan{Commit: sha, Subject: subject, Specifier: match[2], Target: target.commit, Reason: reason})
 			}
-		} else {
+		}
+		if !attached {
 			id, err := changeID(sha, commit.changeID, ids)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			stacks = append(stacks, Stack{Repo: repo, Commits: []string{sha}, Base: parent, Tip: sha, Subject: subject, Key: sha, ChangeID: id})
 		}
@@ -436,9 +442,9 @@ func stacks(repo, base string, history []historyCommit) ([]Stack, error) {
 		parent = sha
 	}
 	if err := fingerprintMessages(stacks, history); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return stacks, nil
+	return stacks, orphans, nil
 }
 
 func fingerprintMessages(stacks []Stack, history []historyCommit) error {
@@ -579,19 +585,18 @@ func isHash(candidate string) bool {
 	return true
 }
 
-func tryAppendFeedback(stacks []Stack, seen *seenCommits, sha, specifier string) bool {
+// classifyFeedback resolves a specifier and reports whether the feedback
+// commit can attach to the newest stack. When it cannot, reason explains why
+// and target holds the resolved commit, if any.
+func classifyFeedback(seen *seenCommits, newest int, specifier string) (feedbackMatch, OrphanReason, bool) {
 	target, ok := seen.resolve(specifier)
 	if !ok {
-		return false
+		return feedbackMatch{}, OrphanTargetMissing, false
 	}
-	if target.stack != len(stacks)-1 {
-		return false
+	if target.stack != newest {
+		return target, OrphanTargetOutOfOrder, false
 	}
-	last := &stacks[len(stacks)-1]
-	last.Commits = append(last.Commits, sha)
-	last.Tip = sha
-	last.Key = last.Commits[0] + stackKeySeparator + sha
-	return true
+	return target, "", true
 }
 
 // feedbackTargets returns the subjects a feedback specifier can name, nearest
