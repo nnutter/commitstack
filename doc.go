@@ -2,8 +2,10 @@
 //
 // A stack is an original commit plus any attached autosquash feedback
 // commits (fixup!, reword!, amend!). Stack detection walks the linear
-// feature history between the merge base and HEAD, groups feedback commits
-// onto their target, and fingerprints both the patch and the effective
+// history in a commit range. The default range starts at the merge base of
+// HEAD and the branch's upstream; a caller can select an explicit
+// "<base>..<head>" range instead. Detection groups feedback commits onto
+// their target, and fingerprints both the patch and the effective
 // commit message so rewrites that keep content can be matched across
 // revisions. A feedback commit names its target the way git rebase
 // --autosquash does: by exact subject, abbreviated commit hash, or subject
