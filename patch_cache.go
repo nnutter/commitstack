@@ -48,12 +48,12 @@ func patchCacheDir(ctx context.Context, r Repository) (string, error) {
 	return filepath.Join(common, "commitstack", "cache", "patch-v2"), nil
 }
 
-func newPatchCache(ctx context.Context, r Repository, view Snapshot, repo string) *patchCache {
+func newPatchCache(ctx context.Context, r Repository, view Snapshot) *patchCache {
 	if len(view.Stacks) == 0 {
 		return nil
 	}
 	root := r
-	root.Dir = repo
+	root.Dir = view.Repo
 	dir, err := patchCacheDir(ctx, root)
 	if err != nil {
 		r.logger().Debug("Patch cache unavailable", "error", err)

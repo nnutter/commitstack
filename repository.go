@@ -70,21 +70,21 @@ func (r Repository) Bounds(ctx context.Context, view Snapshot, first, last strin
 
 // BranchView identifies the current branch and its upstream without loading
 // the stack range or computing patch fingerprints.
-func (r Repository) BranchView(ctx context.Context) (Snapshot, string, error) {
-	view, repo, err := r.checkoutView(ctx)
+func (r Repository) BranchView(ctx context.Context) (Snapshot, error) {
+	view, err := r.checkoutView(ctx)
 	if err != nil {
-		return view, "", err
+		return view, err
 	}
 	target, err := r.git(ctx, "rev-parse", "--symbolic-full-name", "@{upstream}")
 	if err != nil {
-		return view, "", fmt.Errorf("branch %s requires a configured Git upstream: %w", view.Branch, err)
+		return view, fmt.Errorf("branch %s requires a configured Git upstream: %w", view.Branch, err)
 	}
 	view.Target = target
-	return view, repo, nil
+	return view, nil
 }
 
 // CheckoutView returns branch and repo info without requiring upstream or a full stack range.
-func (r Repository) CheckoutView(ctx context.Context) (Snapshot, string, error) {
+func (r Repository) CheckoutView(ctx context.Context) (Snapshot, error) {
 	return r.checkoutView(ctx)
 }
 
@@ -203,11 +203,11 @@ func (r Repository) Snapshot(ctx context.Context) (Snapshot, error) {
 func (r Repository) SnapshotRange(ctx context.Context, revision string) (Snapshot, error) {
 	started := time.Now()
 	defer func() { r.logger().Debug("Repository snapshot completed", "elapsed", time.Since(started)) }()
-	view, repo, err := r.stackView(ctx, revision)
+	view, err := r.stackView(ctx, revision)
 	if err != nil {
 		return view, err
 	}
-	cache := newPatchCache(ctx, r, view, repo)
+	cache := newPatchCache(ctx, r, view)
 	for i := range view.Stacks {
 		stack := &view.Stacks[i]
 		stack.PatchHash, err = cache.hash(ctx, r, stack.Base, stack.Tip)
@@ -228,7 +228,7 @@ func (r Repository) WarmCache(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	view, repo, err := r.stackView(ctx, "")
+	view, err := r.stackView(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -237,26 +237,26 @@ func (r Repository) WarmCache(ctx context.Context, ref string) error {
 			continue
 		}
 		view.Stacks = []Stack{stack}
-		cache := newPatchCache(ctx, r, view, repo)
+		cache := newPatchCache(ctx, r, view)
 		_, err := cache.hash(ctx, r, stack.Base, stack.Tip)
 		return err
 	}
 	return fmt.Errorf("commit %s is not in the current feature range", sha)
 }
 
-func (r Repository) checkoutView(ctx context.Context) (Snapshot, string, error) {
+func (r Repository) checkoutView(ctx context.Context) (Snapshot, error) {
 	var view Snapshot
 	repo, err := r.git(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return view, "", err
+		return view, err
 	}
 	view.Repo = repo
 	branch, err := r.git(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
-		return view, "", fmt.Errorf("%w: %w", ErrDetachedHEAD, err)
+		return view, fmt.Errorf("%w: %w", ErrDetachedHEAD, err)
 	}
 	view.Branch = branch
-	return view, repo, nil
+	return view, nil
 }
 
 func (r Repository) environment() []string {
@@ -346,25 +346,25 @@ func (r Repository) patchHash(ctx context.Context, base, tip string) (string, er
 
 // rangeView resolves the branch and commit range. An empty revision selects
 // the default range based on the branch's upstream.
-func (r Repository) rangeView(ctx context.Context, revision string) (Snapshot, string, error) {
+func (r Repository) rangeView(ctx context.Context, revision string) (Snapshot, error) {
 	if revision == "" {
-		view, repo, err := r.BranchView(ctx)
+		view, err := r.BranchView(ctx)
 		if err != nil {
-			return view, repo, err
+			return view, err
 		}
 		if err := r.resolveUpstreamRange(ctx, &view); err != nil {
-			return view, repo, err
+			return view, err
 		}
-		return view, repo, nil
+		return view, nil
 	}
-	view, repo, err := r.checkoutView(ctx)
+	view, err := r.checkoutView(ctx)
 	if err != nil {
-		return view, repo, err
+		return view, err
 	}
 	if err := r.resolveCommitRange(ctx, &view, revision); err != nil {
-		return view, repo, err
+		return view, err
 	}
-	return view, repo, nil
+	return view, nil
 }
 
 // resolveCommitRange selects an explicit "<base>..<head>" commit range. The
@@ -417,20 +417,20 @@ func (r Repository) resolveUpstreamRange(ctx context.Context, view *Snapshot) er
 	return nil
 }
 
-func (r Repository) stackView(ctx context.Context, revision string) (Snapshot, string, error) {
-	view, repo, err := r.rangeView(ctx, revision)
+func (r Repository) stackView(ctx context.Context, revision string) (Snapshot, error) {
+	view, err := r.rangeView(ctx, revision)
 	if err != nil {
-		return view, repo, err
+		return view, err
 	}
-	history, err := readHistory(ctx, r, repo, view.Base, view.Head)
+	history, err := readHistory(ctx, r, view.Repo, view.Base, view.Head)
 	if err != nil {
-		return view, repo, err
+		return view, err
 	}
-	view.Stacks, view.Orphans, err = stacks(repo, view.Base, history)
+	view.Stacks, view.Orphans, err = stacks(view.Repo, view.Base, history)
 	if err != nil {
-		return view, repo, err
+		return view, err
 	}
-	return view, repo, nil
+	return view, nil
 }
 
 // isExitCode reports whether err is a process exit with the given code.

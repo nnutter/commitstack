@@ -81,11 +81,11 @@ func TestBranchViewAcceptsNonlinearHistory(t *testing.T) {
 	gitTest(t, r.Dir, "switch", "feature")
 	gitTest(t, r.Dir, "merge", "--no-ff", "-m", "Merge side", "side")
 
-	view, repo, err := r.BranchView(t.Context())
+	view, err := r.BranchView(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "feature", view.Branch)
 	require.Equal(t, "refs/heads/main", view.Target)
-	require.Equal(t, r.Dir, repo)
+	require.Equal(t, r.Dir, view.Repo)
 }
 
 func TestSnapshot(t *testing.T) {
