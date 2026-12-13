@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"charm.land/log/v2"
@@ -19,10 +18,9 @@ import (
 
 // Repository executes Git in the source checkout.
 type Repository struct {
-	Dir              string
-	Environment      []string
-	Logger           *log.Logger
-	missingIDWarning *sync.Once
+	Dir         string
+	Environment []string
+	Logger      *log.Logger
 }
 
 // Bounds returns stacks whose commits intersect [first, last] inclusive.
@@ -81,19 +79,9 @@ func (r Repository) CheckoutView(ctx context.Context) (Snapshot, string, error) 
 	return r.checkoutView(ctx)
 }
 
-// Environment exposes the repository environment.
-func (r Repository) EnvironmentValue(key string) string {
-	return environmentValue(r.Environment, key)
-}
-
 // Git delegates to git for callers that need raw git access.
 func (r Repository) Git(ctx context.Context, args ...string) (string, error) {
 	return r.git(ctx, args...)
-}
-
-// GitInput delegates to gitInput.
-func (r Repository) GitInput(ctx context.Context, input string, args ...string) (string, error) {
-	return r.gitInput(ctx, input, args...)
 }
 
 // GitOutput delegates to gitOutput.
@@ -481,7 +469,7 @@ func New(dir string, env []string) Repository {
 
 // NewWithLogger creates a Repository with an explicit logger.
 func NewWithLogger(dir string, env []string, logger *log.Logger) Repository {
-	return Repository{Dir: dir, Environment: env, Logger: logger, missingIDWarning: new(sync.Once)}
+	return Repository{Dir: dir, Environment: env, Logger: logger}
 }
 
 func environmentValue(environment []string, key string) string {
@@ -496,11 +484,6 @@ func environmentValue(environment []string, key string) string {
 		}
 	}
 	return value
-}
-
-// PathHash is exposed for review state path construction.
-func PathHash(branch string) [32]byte {
-	return sha256.Sum256([]byte(branch))
 }
 
 // DiffOptions pins diff inputs that change rendered patch bytes.
