@@ -114,7 +114,8 @@ const (
 
 // Snapshot is an immutable view of a feature branch's stack range.
 type Snapshot struct {
-	Branch  string   `json:"branch"`
+	Branch string `json:"branch"`
+	// Target is the branch's upstream, or the base of a specified commit range.
 	Target  string   `json:"target"`
 	Base    string   `json:"base"`
 	Head    string   `json:"head"`

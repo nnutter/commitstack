@@ -3,6 +3,7 @@ package commitstack
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -190,11 +191,22 @@ func (r Repository) SelectStack(ctx context.Context, view Snapshot, selector str
 	return Stack{}, fmt.Errorf("commit is outside the current stack range")
 }
 
-// Snapshot requires an upstream and a single, linear feature-branch range.
+// Snapshot returns the stacks in the default commit range: the merge base of
+// HEAD and the branch's upstream through HEAD. It requires a configured
+// upstream.
 func (r Repository) Snapshot(ctx context.Context) (Snapshot, error) {
+	return r.SnapshotRange(ctx, "")
+}
+
+// SnapshotRange returns the stacks in the given commit range.
+// The range must have the form "<base>..<head>" and its base must be an
+// ancestor of its head. An empty range selects the default range: the merge
+// base of HEAD and the branch's upstream through HEAD. A specified range does
+// not require a configured upstream.
+func (r Repository) SnapshotRange(ctx context.Context, revision string) (Snapshot, error) {
 	started := time.Now()
 	defer func() { r.logger().Debug("Repository snapshot completed", "elapsed", time.Since(started)) }()
-	view, repo, err := r.stackView(ctx)
+	view, repo, err := r.stackView(ctx, revision)
 	if err != nil {
 		return view, err
 	}
@@ -219,7 +231,7 @@ func (r Repository) WarmCache(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	view, repo, err := r.stackView(ctx)
+	view, repo, err := r.stackView(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -292,6 +304,18 @@ func (r Repository) gitOutput(ctx context.Context, args ...string) (string, erro
 	return r.gitInput(ctx, "", args...)
 }
 
+// isAncestor reports whether base is an ancestor of head.
+func (r Repository) isAncestor(ctx context.Context, base, head string) (bool, error) {
+	_, err := r.git(ctx, "merge-base", "--is-ancestor", base, head)
+	if err == nil {
+		return true, nil
+	}
+	if isExitCode(err, 1) {
+		return false, nil
+	}
+	return false, err
+}
+
 func (r Repository) logger() *log.Logger {
 	if r.Logger != nil {
 		return r.Logger
@@ -328,25 +352,83 @@ func (r Repository) patchHash(ctx context.Context, base, tip string) (string, er
 	return "v2:" + fields[0], nil
 }
 
-func (r Repository) stackView(ctx context.Context) (Snapshot, string, error) {
-	view, repo, err := r.BranchView(ctx)
+// rangeView resolves the branch and the commit range to review. An empty
+// revision selects the default range based on the branch's upstream.
+func (r Repository) rangeView(ctx context.Context, revision string) (Snapshot, string, error) {
+	if revision == "" {
+		view, repo, err := r.BranchView(ctx)
+		if err != nil {
+			return view, repo, err
+		}
+		if err := r.resolveUpstreamRange(ctx, &view); err != nil {
+			return view, repo, err
+		}
+		return view, repo, nil
+	}
+	view, repo, err := r.checkoutView(ctx)
 	if err != nil {
 		return view, repo, err
 	}
-	view.Head, err = r.Resolve(ctx, "HEAD")
-	if err != nil {
+	if err := r.resolveCommitRange(ctx, &view, revision); err != nil {
 		return view, repo, err
 	}
+	return view, repo, nil
+}
+
+// resolveCommitRange selects an explicit "<base>..<head>" commit range. The
+// base must be an ancestor of the head so the range is one linear history.
+func (r Repository) resolveCommitRange(ctx context.Context, view *Snapshot, revision string) error {
+	baseRef, headRef, ok := parseCommitRange(revision)
+	if !ok {
+		return fmt.Errorf("commit range must be <base>..<head>: %q", revision)
+	}
+	base, err := r.Resolve(ctx, baseRef)
+	if err != nil {
+		return err
+	}
+	head, err := r.Resolve(ctx, headRef)
+	if err != nil {
+		return err
+	}
+	ancestor, err := r.isAncestor(ctx, base, head)
+	if err != nil {
+		return err
+	}
+	if !ancestor {
+		return fmt.Errorf("commit range base must be an ancestor of the head")
+	}
+	view.Target = baseRef
+	view.Base = base
+	view.Head = head
+	return nil
+}
+
+// resolveUpstreamRange selects the default review range: the merge base of
+// HEAD and the branch's upstream through HEAD.
+func (r Repository) resolveUpstreamRange(ctx context.Context, view *Snapshot) error {
+	head, err := r.Resolve(ctx, "HEAD")
+	if err != nil {
+		return err
+	}
+	view.Head = head
 	targetSHA, err := r.Resolve(ctx, view.Target)
 	if err != nil {
-		return view, repo, err
+		return err
 	}
 	view.Base, err = r.git(ctx, "merge-base", "--all", view.Head, targetSHA)
 	if err != nil {
-		return view, repo, err
+		return err
 	}
 	if strings.Contains(view.Base, "\n") {
-		return view, repo, fmt.Errorf("review requires one merge-base with upstream")
+		return fmt.Errorf("review requires one merge-base with upstream")
+	}
+	return nil
+}
+
+func (r Repository) stackView(ctx context.Context, revision string) (Snapshot, string, error) {
+	view, repo, err := r.rangeView(ctx, revision)
+	if err != nil {
+		return view, repo, err
 	}
 	history, err := readHistory(ctx, r, repo, view.Base, view.Head)
 	if err != nil {
@@ -357,6 +439,37 @@ func (r Repository) stackView(ctx context.Context) (Snapshot, string, error) {
 		return view, repo, err
 	}
 	return view, repo, nil
+}
+
+// isExitCode reports whether err is a process exit with the given code.
+func isExitCode(err error, code int) bool {
+	exit, ok := errors.AsType[*exec.ExitError](err)
+	if !ok {
+		return false
+	}
+	return exit.ExitCode() == code
+}
+
+// parseCommitRange parses a "<base>..<head>" range. It rejects symmetric
+// differences and empty endpoints.
+func parseCommitRange(revision string) (string, string, bool) {
+	if strings.Contains(revision, "...") {
+		return "", "", false
+	}
+	base, head, ok := strings.Cut(revision, "..")
+	if !ok {
+		return "", "", false
+	}
+	if base == "" {
+		return "", "", false
+	}
+	if head == "" {
+		return "", "", false
+	}
+	if strings.Contains(head, "..") {
+		return "", "", false
+	}
+	return base, head, true
 }
 
 var quietLogger = log.New(io.Discard)
