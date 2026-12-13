@@ -75,6 +75,9 @@ func (r Repository) BranchView(ctx context.Context) (Snapshot, error) {
 	if err != nil {
 		return view, err
 	}
+	if view.Branch == "" {
+		return view, ErrDetachedHEAD
+	}
 	target, err := r.git(ctx, "rev-parse", "--symbolic-full-name", "@{upstream}")
 	if err != nil {
 		return view, fmt.Errorf("branch %s requires a configured Git upstream: %w", view.Branch, err)
@@ -83,7 +86,8 @@ func (r Repository) BranchView(ctx context.Context) (Snapshot, error) {
 	return view, nil
 }
 
-// CheckoutView returns branch and repo info without requiring upstream or a full stack range.
+// CheckoutView returns repository and branch info without requiring a checked-out
+// branch, upstream, or stack range. Branch is empty when HEAD is detached.
 func (r Repository) CheckoutView(ctx context.Context) (Snapshot, error) {
 	return r.checkoutView(ctx)
 }
@@ -199,7 +203,7 @@ func (r Repository) Snapshot(ctx context.Context) (Snapshot, error) {
 // The range must have the form "<base>..<head>" and its base must be an
 // ancestor of its head. An empty range selects the default range: the merge
 // base of HEAD and the branch's upstream through HEAD. A specified range does
-// not require a configured upstream.
+// not require a configured upstream or a checked-out branch.
 func (r Repository) SnapshotRange(ctx context.Context, revision string) (Snapshot, error) {
 	started := time.Now()
 	defer func() { r.logger().Debug("Repository snapshot completed", "elapsed", time.Since(started)) }()
@@ -253,7 +257,10 @@ func (r Repository) checkoutView(ctx context.Context) (Snapshot, error) {
 	view.Repo = repo
 	branch, err := r.git(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
-		return view, fmt.Errorf("%w: %w", ErrDetachedHEAD, err)
+		if isExitCode(err, 1) {
+			return view, nil
+		}
+		return view, err
 	}
 	view.Branch = branch
 	return view, nil

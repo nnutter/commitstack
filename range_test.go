@@ -43,6 +43,29 @@ func TestSnapshotRangeDoesNotRequireUpstream(t *testing.T) {
 	require.Equal(t, []string{tip}, view.Stacks[0].Commits)
 }
 
+func TestSnapshotRangeAllowsDetachedHEAD(t *testing.T) {
+	t.Parallel()
+	r := testRepo(t)
+	first := emptyCommit(t, r, "First")
+	fixup := emptyCommit(t, r, "fixup! First")
+	gitTest(t, r.Dir, "checkout", "--detach")
+
+	_, err := r.Snapshot(t.Context())
+	require.ErrorIs(t, err, ErrDetachedHEAD)
+
+	checkout, err := r.CheckoutView(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, r.Dir, checkout.Repo)
+	require.Empty(t, checkout.Branch)
+
+	view, err := r.SnapshotRange(t.Context(), "main..HEAD")
+	require.NoError(t, err)
+	require.Empty(t, view.Branch)
+	require.Equal(t, "main", view.Target)
+	require.Equal(t, fixup, view.Head)
+	requireStackCommits(t, [][]string{{first, fixup}}, view.Stacks)
+}
+
 func TestSnapshotRangeRejectsInvalidRanges(t *testing.T) {
 	t.Parallel()
 	r := testRepo(t)
