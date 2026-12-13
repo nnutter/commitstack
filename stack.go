@@ -9,9 +9,9 @@ import (
 // Stack identifies an original commit and its adjacent feedback commits.
 // Key is the full SHA for a single commit or <first>-<last> for multiple commits.
 // ChangeID is optional lineage metadata from the Change-Id trailer.
-// PatchHash and MessageHash identify the reviewable content: the patch and
-// the message that a review would show. An attached fixup! commit carries
-// no message, so a fixup leaves the message fingerprint unchanged.
+// PatchHash and MessageHash identify the stack's effective content: the
+// aggregate patch and the effective commit message. An attached fixup! commit
+// carries no message, so a fixup leaves the message fingerprint unchanged.
 type Stack struct {
 	Repo        string   `json:"repo"`
 	Commits     []string `json:"commits"`

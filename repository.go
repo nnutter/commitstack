@@ -14,6 +14,17 @@ import (
 	"charm.land/log/v2"
 )
 
+var (
+	// ErrNotRepository is returned when a repository operation runs outside a Git repository.
+	ErrNotRepository = errors.New("not inside a Git repository")
+	// ErrDetachedHEAD is returned when an operation requires a checked-out branch.
+	ErrDetachedHEAD = errors.New("branch required, not detached HEAD")
+	// ErrMultipleMergeBases is returned when HEAD and its upstream have more than one merge-base.
+	ErrMultipleMergeBases = errors.New("single merge-base with upstream required")
+	// ErrNonLinearHistory is returned when the commit range contains merge commits or non-linear parents.
+	ErrNonLinearHistory = errors.New("linear history required; resolve merges first")
+)
+
 // Repository executes Git in the source checkout.
 type Repository struct {
 	Dir         string
@@ -87,7 +98,7 @@ func (r Repository) GitOutput(ctx context.Context, args ...string) (string, erro
 	return r.gitOutput(ctx, args...)
 }
 
-// PatchHash exposes the patch fingerprint for testing and review.
+// PatchHash computes the patch fingerprint for the diff between base and tip.
 func (r Repository) PatchHash(ctx context.Context, base, tip string) (string, error) {
 	return r.patchHash(ctx, base, tip)
 }
@@ -242,7 +253,7 @@ func (r Repository) checkoutView(ctx context.Context) (Snapshot, string, error) 
 	view.Repo = repo
 	branch, err := r.git(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
-		return view, "", fmt.Errorf("review requires a branch, not detached HEAD: %w", err)
+		return view, "", fmt.Errorf("%w: %w", ErrDetachedHEAD, err)
 	}
 	view.Branch = branch
 	return view, repo, nil
@@ -274,7 +285,7 @@ func (r Repository) gitInput(ctx context.Context, input string, args ...string) 
 	out, err := cmd.Output()
 	if err != nil {
 		if strings.HasPrefix(stderr.String(), "fatal: not a git repository") {
-			return "", fmt.Errorf("timber review must be used from inside a Git repository")
+			return "", ErrNotRepository
 		}
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
@@ -333,8 +344,8 @@ func (r Repository) patchHash(ctx context.Context, base, tip string) (string, er
 	return "v2:" + fields[0], nil
 }
 
-// rangeView resolves the branch and the commit range to review. An empty
-// revision selects the default range based on the branch's upstream.
+// rangeView resolves the branch and commit range. An empty revision selects
+// the default range based on the branch's upstream.
 func (r Repository) rangeView(ctx context.Context, revision string) (Snapshot, string, error) {
 	if revision == "" {
 		view, repo, err := r.BranchView(ctx)
@@ -384,7 +395,7 @@ func (r Repository) resolveCommitRange(ctx context.Context, view *Snapshot, revi
 	return nil
 }
 
-// resolveUpstreamRange selects the default review range: the merge base of
+// resolveUpstreamRange selects the default stack range: the merge base of
 // HEAD and the branch's upstream through HEAD.
 func (r Repository) resolveUpstreamRange(ctx context.Context, view *Snapshot) error {
 	head, err := r.Resolve(ctx, "HEAD")
@@ -401,7 +412,7 @@ func (r Repository) resolveUpstreamRange(ctx context.Context, view *Snapshot) er
 		return err
 	}
 	if strings.Contains(view.Base, "\n") {
-		return fmt.Errorf("review requires one merge-base with upstream")
+		return ErrMultipleMergeBases
 	}
 	return nil
 }
@@ -501,7 +512,7 @@ func stacks(repo, base string, history []historyCommit) ([]Stack, []Orphan, erro
 	seen := seenCommits{subjects: map[string]int{}}
 	for _, commit := range history {
 		if commit.parent != parent {
-			return nil, nil, fmt.Errorf("review requires linear feature history; resolve merges first")
+			return nil, nil, ErrNonLinearHistory
 		}
 		sha, subject := commit.sha, commit.subject
 		if subject == "" {
