@@ -122,7 +122,6 @@ type Snapshot struct {
 	Stacks  []Stack  `json:"stacks"`
 	Orphans []Orphan `json:"orphans,omitempty"`
 	Repo    string   `json:"repo"`
-	Path    string   `json:"statePath,omitempty"`
 }
 
 const stackKeySeparator = "-"

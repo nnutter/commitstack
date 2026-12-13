@@ -2,13 +2,11 @@ package commitstack
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -246,12 +244,7 @@ func (r Repository) checkoutView(ctx context.Context) (Snapshot, string, error) 
 	if err != nil {
 		return view, "", fmt.Errorf("review requires a branch, not detached HEAD: %w", err)
 	}
-	common, err := r.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return view, "", err
-	}
 	view.Branch = branch
-	view.Path = filepath.Join(common, "timber-review", "state", fmt.Sprintf("%x.json", sha256.Sum256([]byte(branch))))
 	return view, repo, nil
 }
 
