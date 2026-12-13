@@ -9,7 +9,7 @@ import (
 )
 
 // A message fingerprint must survive rewrites that keep the message and must
-// change when a review of the stack would show a different message.
+// change when the effective message of the stack changes.
 func TestStackMessageFingerprint(t *testing.T) {
 	t.Parallel()
 	feature := func(t *testing.T) Repository {

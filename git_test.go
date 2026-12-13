@@ -81,11 +81,11 @@ func TestBranchViewAcceptsNonlinearHistory(t *testing.T) {
 	gitTest(t, r.Dir, "switch", "feature")
 	gitTest(t, r.Dir, "merge", "--no-ff", "-m", "Merge side", "side")
 
-	view, repo, err := r.BranchView(t.Context())
+	view, err := r.BranchView(t.Context())
 	require.NoError(t, err)
 	require.Equal(t, "feature", view.Branch)
 	require.Equal(t, "refs/heads/main", view.Target)
-	require.Equal(t, r.Dir, repo)
+	require.Equal(t, r.Dir, view.Repo)
 }
 
 func TestSnapshot(t *testing.T) {
@@ -103,7 +103,6 @@ func TestSnapshot(t *testing.T) {
 	require.Equal(t, []string{first, tip}, view.Stacks[0].Commits)
 	require.Equal(t, first+"-"+tip, view.Stacks[0].Key)
 	require.Equal(t, id, view.Stacks[0].ChangeID)
-	require.Contains(t, view.Path, "/timber-review/state/")
 
 	gitTest(t, r.Dir, "reset", "--hard", first)
 	gitTest(t, r.Dir, "commit", "--amend", "--allow-empty", "-m", "Rewrite feature\n\nChange-Id: "+id)
@@ -322,33 +321,49 @@ func TestSnapshotRejectsUnsafeHistory(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name    string
-		setup   func(*testing.T, Repository)
+		setup   func(*testing.T, Repository) Repository
+		target  error
 		message string
 	}{
-		{"no upstream", func(t *testing.T, r Repository) { gitTest(t, r.Dir, "branch", "--unset-upstream") }, "requires a configured Git upstream"},
-		{"detached", func(t *testing.T, r Repository) { gitTest(t, r.Dir, "checkout", "--detach") }, "not detached HEAD"},
-		{"duplicate change id", func(t *testing.T, r Repository) {
+		{"outside repo", func(t *testing.T, r Repository) Repository {
+			r.Dir = t.TempDir()
+			return r
+		}, ErrNotRepository, "not inside a Git repository"},
+		{"no upstream", func(t *testing.T, r Repository) Repository {
+			gitTest(t, r.Dir, "branch", "--unset-upstream")
+			return r
+		}, nil, "requires a configured Git upstream"},
+		{"detached", func(t *testing.T, r Repository) Repository {
+			gitTest(t, r.Dir, "checkout", "--detach")
+			return r
+		}, ErrDetachedHEAD, "not detached HEAD"},
+		{"duplicate change id", func(t *testing.T, r Repository) Repository {
 			for i := range 2 {
 				gitTest(t, r.Dir, "commit", "--allow-empty", "-m", fmt.Sprintf("Feature %d\n\nChange-Id: I%s", i, strings.Repeat("b", 40)))
 			}
-		}, "duplicate Change-Id"},
-		{"multiple trailers", func(t *testing.T, r Repository) {
+			return r
+		}, nil, "duplicate Change-Id"},
+		{"multiple trailers", func(t *testing.T, r Repository) Repository {
 			gitTest(t, r.Dir, "commit", "--allow-empty", "-m", "Feature\n\nChange-Id: I"+strings.Repeat("a", 40)+"\nChange-Id: I"+strings.Repeat("b", 40))
-		}, "one valid Change-Id"},
-		{"merge", func(t *testing.T, r Repository) {
+			return r
+		}, nil, "one valid Change-Id"},
+		{"merge", func(t *testing.T, r Repository) Repository {
 			gitTest(t, r.Dir, "checkout", "-b", "other")
 			gitTest(t, r.Dir, "commit", "--allow-empty", "-m", "Other")
 			gitTest(t, r.Dir, "checkout", "feature")
 			gitTest(t, r.Dir, "commit", "--allow-empty", "-m", "Feature")
 			gitTest(t, r.Dir, "merge", "--no-ff", "other", "-m", "Merge")
-		}, "linear feature history"},
+			return r
+		}, ErrNonLinearHistory, "linear history"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := testRepo(t)
-			tc.setup(t, r)
+			r := tc.setup(t, testRepo(t))
 			_, err := r.Snapshot(t.Context())
 			require.ErrorContains(t, err, tc.message)
+			if tc.target != nil {
+				require.ErrorIs(t, err, tc.target)
+			}
 		})
 	}
 }

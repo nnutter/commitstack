@@ -113,7 +113,8 @@ func TestSnapshotPatchCacheFailureIsDisposable(t *testing.T) {
 			gitTest(t, r.Dir, "commit", "--allow-empty", "-m", "Feature")
 			before, err := r.Snapshot(t.Context())
 			require.NoError(t, err)
-			dir := patchCachePath(before)
+			dir, err := patchCacheDir(t.Context(), r)
+			require.NoError(t, err)
 			entries, err := os.ReadDir(dir)
 			require.NoError(t, err)
 			require.Len(t, entries, 1)
@@ -126,8 +127,8 @@ func TestSnapshotPatchCacheFailureIsDisposable(t *testing.T) {
 			after, err := r.Snapshot(t.Context())
 			require.NoError(t, err)
 			require.Equal(t, before, after)
-			_, err = os.Stat(before.Path)
-			require.ErrorIs(t, err, os.ErrNotExist, "cache writes must not create review history")
+			_, err = os.Stat(filepath.Join(r.Dir, ".git", "timber-review"))
+			require.ErrorIs(t, err, os.ErrNotExist, "cache writes must not touch timber-review")
 		})
 	}
 }

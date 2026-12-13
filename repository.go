@@ -2,27 +2,34 @@ package commitstack
 
 import (
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"charm.land/log/v2"
 )
 
+var (
+	// ErrNotRepository is returned when a repository operation runs outside a Git repository.
+	ErrNotRepository = errors.New("not inside a Git repository")
+	// ErrDetachedHEAD is returned when an operation requires a checked-out branch.
+	ErrDetachedHEAD = errors.New("branch required, not detached HEAD")
+	// ErrMultipleMergeBases is returned when HEAD and its upstream have more than one merge-base.
+	ErrMultipleMergeBases = errors.New("single merge-base with upstream required")
+	// ErrNonLinearHistory is returned when the commit range contains merge commits or non-linear parents.
+	ErrNonLinearHistory = errors.New("linear history required; resolve merges first")
+)
+
 // Repository executes Git in the source checkout.
 type Repository struct {
-	Dir              string
-	Environment      []string
-	Logger           *log.Logger
-	missingIDWarning *sync.Once
+	Dir         string
+	Environment []string
+	Logger      *log.Logger
 }
 
 // Bounds returns stacks whose commits intersect [first, last] inclusive.
@@ -63,27 +70,26 @@ func (r Repository) Bounds(ctx context.Context, view Snapshot, first, last strin
 
 // BranchView identifies the current branch and its upstream without loading
 // the stack range or computing patch fingerprints.
-func (r Repository) BranchView(ctx context.Context) (Snapshot, string, error) {
-	view, repo, err := r.checkoutView(ctx)
+func (r Repository) BranchView(ctx context.Context) (Snapshot, error) {
+	view, err := r.checkoutView(ctx)
 	if err != nil {
-		return view, "", err
+		return view, err
+	}
+	if view.Branch == "" {
+		return view, ErrDetachedHEAD
 	}
 	target, err := r.git(ctx, "rev-parse", "--symbolic-full-name", "@{upstream}")
 	if err != nil {
-		return view, "", fmt.Errorf("branch %s requires a configured Git upstream: %w", view.Branch, err)
+		return view, fmt.Errorf("branch %s requires a configured Git upstream: %w", view.Branch, err)
 	}
 	view.Target = target
-	return view, repo, nil
+	return view, nil
 }
 
-// CheckoutView returns branch and repo info without requiring upstream or a full stack range.
-func (r Repository) CheckoutView(ctx context.Context) (Snapshot, string, error) {
+// CheckoutView returns repository and branch info without requiring a checked-out
+// branch, upstream, or stack range. Branch is empty when HEAD is detached.
+func (r Repository) CheckoutView(ctx context.Context) (Snapshot, error) {
 	return r.checkoutView(ctx)
-}
-
-// Environment exposes the repository environment.
-func (r Repository) EnvironmentValue(key string) string {
-	return environmentValue(r.Environment, key)
 }
 
 // Git delegates to git for callers that need raw git access.
@@ -91,17 +97,12 @@ func (r Repository) Git(ctx context.Context, args ...string) (string, error) {
 	return r.git(ctx, args...)
 }
 
-// GitInput delegates to gitInput.
-func (r Repository) GitInput(ctx context.Context, input string, args ...string) (string, error) {
-	return r.gitInput(ctx, input, args...)
-}
-
 // GitOutput delegates to gitOutput.
 func (r Repository) GitOutput(ctx context.Context, args ...string) (string, error) {
 	return r.gitOutput(ctx, args...)
 }
 
-// PatchHash exposes the patch fingerprint for testing and review.
+// PatchHash computes the patch fingerprint for the diff between base and tip.
 func (r Repository) PatchHash(ctx context.Context, base, tip string) (string, error) {
 	return r.patchHash(ctx, base, tip)
 }
@@ -109,11 +110,11 @@ func (r Repository) PatchHash(ctx context.Context, base, tip string) (string, er
 // PruneCache applies the maintenance retention limits to the shared cache.
 // Repository discovery does not require a branch, upstream, or stack history.
 func (r Repository) PruneCache(ctx context.Context) error {
-	common, err := r.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	dir, err := patchCacheDir(ctx, r)
 	if err != nil {
 		return err
 	}
-	return prunePatchCache(ctx, filepath.Join(common, "timber-review", "cache", "patch-v2"))
+	return prunePatchCache(ctx, dir)
 }
 
 // Resolve accepts a commit reference but never interprets it as an option.
@@ -202,15 +203,15 @@ func (r Repository) Snapshot(ctx context.Context) (Snapshot, error) {
 // The range must have the form "<base>..<head>" and its base must be an
 // ancestor of its head. An empty range selects the default range: the merge
 // base of HEAD and the branch's upstream through HEAD. A specified range does
-// not require a configured upstream.
+// not require a configured upstream or a checked-out branch.
 func (r Repository) SnapshotRange(ctx context.Context, revision string) (Snapshot, error) {
 	started := time.Now()
 	defer func() { r.logger().Debug("Repository snapshot completed", "elapsed", time.Since(started)) }()
-	view, repo, err := r.stackView(ctx, revision)
+	view, err := r.stackView(ctx, revision)
 	if err != nil {
 		return view, err
 	}
-	cache := newPatchCache(ctx, r, view, repo)
+	cache := newPatchCache(ctx, r, view)
 	for i := range view.Stacks {
 		stack := &view.Stacks[i]
 		stack.PatchHash, err = cache.hash(ctx, r, stack.Base, stack.Tip)
@@ -231,7 +232,7 @@ func (r Repository) WarmCache(ctx context.Context, ref string) error {
 	if err != nil {
 		return err
 	}
-	view, repo, err := r.stackView(ctx, "")
+	view, err := r.stackView(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -240,31 +241,29 @@ func (r Repository) WarmCache(ctx context.Context, ref string) error {
 			continue
 		}
 		view.Stacks = []Stack{stack}
-		cache := newPatchCache(ctx, r, view, repo)
+		cache := newPatchCache(ctx, r, view)
 		_, err := cache.hash(ctx, r, stack.Base, stack.Tip)
 		return err
 	}
 	return fmt.Errorf("commit %s is not in the current feature range", sha)
 }
 
-func (r Repository) checkoutView(ctx context.Context) (Snapshot, string, error) {
+func (r Repository) checkoutView(ctx context.Context) (Snapshot, error) {
 	var view Snapshot
 	repo, err := r.git(ctx, "rev-parse", "--show-toplevel")
 	if err != nil {
-		return view, "", err
+		return view, err
 	}
 	view.Repo = repo
 	branch, err := r.git(ctx, "symbolic-ref", "--quiet", "--short", "HEAD")
 	if err != nil {
-		return view, "", fmt.Errorf("review requires a branch, not detached HEAD: %w", err)
-	}
-	common, err := r.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
-		return view, "", err
+		if isExitCode(err, 1) {
+			return view, nil
+		}
+		return view, err
 	}
 	view.Branch = branch
-	view.Path = filepath.Join(common, "timber-review", "state", fmt.Sprintf("%x.json", sha256.Sum256([]byte(branch))))
-	return view, repo, nil
+	return view, nil
 }
 
 func (r Repository) environment() []string {
@@ -293,7 +292,7 @@ func (r Repository) gitInput(ctx context.Context, input string, args ...string) 
 	out, err := cmd.Output()
 	if err != nil {
 		if strings.HasPrefix(stderr.String(), "fatal: not a git repository") {
-			return "", fmt.Errorf("timber review must be used from inside a Git repository")
+			return "", ErrNotRepository
 		}
 		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
@@ -352,27 +351,27 @@ func (r Repository) patchHash(ctx context.Context, base, tip string) (string, er
 	return "v2:" + fields[0], nil
 }
 
-// rangeView resolves the branch and the commit range to review. An empty
-// revision selects the default range based on the branch's upstream.
-func (r Repository) rangeView(ctx context.Context, revision string) (Snapshot, string, error) {
+// rangeView resolves the branch and commit range. An empty revision selects
+// the default range based on the branch's upstream.
+func (r Repository) rangeView(ctx context.Context, revision string) (Snapshot, error) {
 	if revision == "" {
-		view, repo, err := r.BranchView(ctx)
+		view, err := r.BranchView(ctx)
 		if err != nil {
-			return view, repo, err
+			return view, err
 		}
 		if err := r.resolveUpstreamRange(ctx, &view); err != nil {
-			return view, repo, err
+			return view, err
 		}
-		return view, repo, nil
+		return view, nil
 	}
-	view, repo, err := r.checkoutView(ctx)
+	view, err := r.checkoutView(ctx)
 	if err != nil {
-		return view, repo, err
+		return view, err
 	}
 	if err := r.resolveCommitRange(ctx, &view, revision); err != nil {
-		return view, repo, err
+		return view, err
 	}
-	return view, repo, nil
+	return view, nil
 }
 
 // resolveCommitRange selects an explicit "<base>..<head>" commit range. The
@@ -403,7 +402,7 @@ func (r Repository) resolveCommitRange(ctx context.Context, view *Snapshot, revi
 	return nil
 }
 
-// resolveUpstreamRange selects the default review range: the merge base of
+// resolveUpstreamRange selects the default stack range: the merge base of
 // HEAD and the branch's upstream through HEAD.
 func (r Repository) resolveUpstreamRange(ctx context.Context, view *Snapshot) error {
 	head, err := r.Resolve(ctx, "HEAD")
@@ -420,25 +419,25 @@ func (r Repository) resolveUpstreamRange(ctx context.Context, view *Snapshot) er
 		return err
 	}
 	if strings.Contains(view.Base, "\n") {
-		return fmt.Errorf("review requires one merge-base with upstream")
+		return ErrMultipleMergeBases
 	}
 	return nil
 }
 
-func (r Repository) stackView(ctx context.Context, revision string) (Snapshot, string, error) {
-	view, repo, err := r.rangeView(ctx, revision)
+func (r Repository) stackView(ctx context.Context, revision string) (Snapshot, error) {
+	view, err := r.rangeView(ctx, revision)
 	if err != nil {
-		return view, repo, err
+		return view, err
 	}
-	history, err := readHistory(ctx, r, repo, view.Base, view.Head)
+	history, err := readHistory(ctx, r, view.Repo, view.Base, view.Head)
 	if err != nil {
-		return view, repo, err
+		return view, err
 	}
-	view.Stacks, view.Orphans, err = stacks(repo, view.Base, history)
+	view.Stacks, view.Orphans, err = stacks(view.Repo, view.Base, history)
 	if err != nil {
-		return view, repo, err
+		return view, err
 	}
-	return view, repo, nil
+	return view, nil
 }
 
 // isExitCode reports whether err is a process exit with the given code.
@@ -481,7 +480,7 @@ func New(dir string, env []string) Repository {
 
 // NewWithLogger creates a Repository with an explicit logger.
 func NewWithLogger(dir string, env []string, logger *log.Logger) Repository {
-	return Repository{Dir: dir, Environment: env, Logger: logger, missingIDWarning: new(sync.Once)}
+	return Repository{Dir: dir, Environment: env, Logger: logger}
 }
 
 func environmentValue(environment []string, key string) string {
@@ -496,11 +495,6 @@ func environmentValue(environment []string, key string) string {
 		}
 	}
 	return value
-}
-
-// PathHash is exposed for review state path construction.
-func PathHash(branch string) [32]byte {
-	return sha256.Sum256([]byte(branch))
 }
 
 // DiffOptions pins diff inputs that change rendered patch bytes.
@@ -525,7 +519,7 @@ func stacks(repo, base string, history []historyCommit) ([]Stack, []Orphan, erro
 	seen := seenCommits{subjects: map[string]int{}}
 	for _, commit := range history {
 		if commit.parent != parent {
-			return nil, nil, fmt.Errorf("review requires linear feature history; resolve merges first")
+			return nil, nil, ErrNonLinearHistory
 		}
 		sha, subject := commit.sha, commit.subject
 		if subject == "" {

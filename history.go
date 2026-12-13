@@ -53,7 +53,7 @@ func walkHistory(ctx context.Context, objects *git.Repository, base, head string
 			return nil, fmt.Errorf("read commit %s: %w", sha, err)
 		}
 		if len(commit.ParentHashes) != 1 {
-			return nil, fmt.Errorf("review requires linear feature history; resolve merges first")
+			return nil, ErrNonLinearHistory
 		}
 		parent := commit.ParentHashes[0].String()
 		commits = append(commits, historyCommit{sha: sha, parent: parent, subject: commitSubject(commit.Message), message: commit.Message})
