@@ -97,11 +97,11 @@ func (r Repository) PatchHash(ctx context.Context, base, tip string) (string, er
 // PruneCache applies the maintenance retention limits to the shared cache.
 // Repository discovery does not require a branch, upstream, or stack history.
 func (r Repository) PruneCache(ctx context.Context) error {
-	common, err := r.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	dir, err := patchCacheDir(ctx, r)
 	if err != nil {
 		return err
 	}
-	return prunePatchCache(ctx, filepath.Join(common, "timber-review", "cache", "patch-v2"))
+	return prunePatchCache(ctx, dir)
 }
 
 // Resolve accepts a commit reference but never interprets it as an option.

@@ -15,7 +15,7 @@ import (
 func TestPatchCacheMaintenance(t *testing.T) {
 	t.Parallel()
 	r := testRepo(t)
-	dir := filepath.Join(r.Dir, ".git", "timber-review", "cache", "patch-v2")
+	dir := filepath.Join(r.Dir, ".git", "commitstack", "cache", "patch-v2")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	old := time.Now().Add(-patchCacheMaxAge - time.Hour)
 	put := func(name string, modified time.Time) string {
@@ -29,7 +29,7 @@ func TestPatchCacheMaintenance(t *testing.T) {
 	fresh := put(strings.Repeat("b", 64)+".patch", time.Now())
 	staleTemp := put(".patch-abandoned", old)
 	freshTemp := put(".patch-active", time.Now())
-	unrelated := put("review-state.json", old)
+	unrelated := put("unrelated.json", old)
 	outside := filepath.Join(t.TempDir(), "outside")
 	require.NoError(t, os.WriteFile(outside, []byte("keep"), 0o600))
 	symlink := filepath.Join(dir, strings.Repeat("c", 64)+".patch")
@@ -60,7 +60,7 @@ func TestPatchCacheMaintenance(t *testing.T) {
 func TestPatchCacheMaintenanceBoundsSize(t *testing.T) {
 	t.Parallel()
 	r := testRepo(t)
-	dir := filepath.Join(r.Dir, ".git", "timber-review", "cache", "patch-v2")
+	dir := filepath.Join(r.Dir, ".git", "commitstack", "cache", "patch-v2")
 	require.NoError(t, os.MkdirAll(dir, 0o700))
 	paths := []string{}
 	for i, prefix := range []string{"a", "b"} {

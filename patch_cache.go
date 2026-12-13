@@ -40,17 +40,12 @@ func (c *patchCache) hash(ctx context.Context, r Repository, base, tip string) (
 	return hash, nil
 }
 
-// PatchCachePath returns the cache directory for view.
-func PatchCachePath(view Snapshot) string {
-	return patchCachePath(view)
-}
-
-func patchCachePath(view Snapshot) string {
-	if view.Path != "" {
-		return filepath.Join(filepath.Dir(filepath.Dir(view.Path)), "cache", "patch-v2")
+func patchCacheDir(ctx context.Context, r Repository) (string, error) {
+	common, err := r.git(ctx, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return "", err
 	}
-	// Fallback: derive from repo's git common dir when Path is empty.
-	return filepath.Join(view.Repo, ".git", "timber-review", "cache", "patch-v2")
+	return filepath.Join(common, "commitstack", "cache", "patch-v2"), nil
 }
 
 func newPatchCache(ctx context.Context, r Repository, view Snapshot, repo string) *patchCache {
@@ -59,6 +54,11 @@ func newPatchCache(ctx context.Context, r Repository, view Snapshot, repo string
 	}
 	root := r
 	root.Dir = repo
+	dir, err := patchCacheDir(ctx, root)
+	if err != nil {
+		r.logger().Debug("Patch cache unavailable", "error", err)
+		return nil
+	}
 	config, err := root.gitOutput(ctx, "config", "--null", "--list")
 	if err != nil {
 		r.logger().Debug("Patch cache unavailable", "error", err)
@@ -76,7 +76,7 @@ func newPatchCache(ctx context.Context, r Repository, view Snapshot, repo string
 		return nil
 	}
 	cache := new(patchCache{
-		dir:             patchCachePath(view),
+		dir:             dir,
 		context:         fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(inputs, "\x00")))),
 		attributesByTip: attributes,
 	})

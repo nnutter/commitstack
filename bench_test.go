@@ -51,13 +51,15 @@ func benchmarkCacheModes(b *testing.B, r Repository, operation func() error) {
 	b.Helper()
 	for _, mode := range []string{"cold", "warm"} {
 		b.Run(mode, func(b *testing.B) {
-			view, err := r.Snapshot(b.Context())
+			_, err := r.Snapshot(b.Context())
+			require.NoError(b, err)
+			cacheDir, err := patchCacheDir(b.Context(), r)
 			require.NoError(b, err)
 			b.ReportAllocs()
 			for b.Loop() {
 				if mode == "cold" {
 					b.StopTimer()
-					require.NoError(b, os.RemoveAll(patchCachePath(view)))
+					require.NoError(b, os.RemoveAll(cacheDir))
 					b.StartTimer()
 				}
 				require.NoError(b, operation())
